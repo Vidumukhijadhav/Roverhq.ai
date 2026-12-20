@@ -12,7 +12,7 @@
 ```bash
 export AWS_REGION=us-east-1
 aws sts get-caller-identity
-cd /Users/sanoj/project-7
+cd /home/vidumukhi/Desktop/rover
 python3 -m unittest discover -s tests        # 35 tests, offline
 ```
 
