@@ -1,0 +1,23 @@
+[Unit]
+Description=CI microVM host agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/ci-agent.env
+ExecStartPre=/opt/ci/host_init.sh
+# Snapshot is regenerated on every host boot: Firecracker snapshots only restore on the same
+# CPU model, and the spot fleet mixes Intel generations and AMD.
+ExecStartPre=/usr/bin/python3 /opt/ci/make_snapshot.py
+ExecStart=/usr/bin/python3 /opt/ci/agent.py
+StandardOutput=append:/var/log/ci-agent.log
+StandardError=append:/var/log/ci-agent.log
+Restart=always
+RestartSec=2
+TimeoutStartSec=300
+TimeoutStopSec=120
+LimitNOFILE=1048576
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target
