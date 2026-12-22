@@ -3,11 +3,6 @@ variable "region" {
   default = "us-east-1"
 }
 
-variable "ami_id" {
-  type        = string
-  description = "Host AMI produced by deploy/bake_ami.sh"
-}
-
 variable "webhook_secret" {
   type        = string
   sensitive   = true
@@ -24,33 +19,23 @@ variable "protected_branches" {
   description = "Comma-separated branch names whose (non-fork) builds are trusted"
 }
 
-variable "min_units" {
+variable "max_parallel_jobs" {
   type        = number
-  default     = 0
-  description = "Minimum fleet size in vCPU units (keep >0 to absorb spikes without waiting for host boot)"
-}
-
-variable "max_units" {
-  type        = number
-  default     = 19200
-  description = "Maximum fleet size in vCPU units (19200 = 100 x 192-vCPU hosts). Raise with Spot quota."
-}
-
-variable "units_per_job" {
-  type        = number
-  default     = 4
-  description = "Host vCPU units consumed per 2-vCPU job (SMT off => 4)"
-}
-
-variable "headroom" {
-  type        = number
-  default     = 1.25
-  description = "Over-provisioning factor applied to queue demand"
+  default     = 8
+  description = "Maximum concurrent 2-vCPU Fargate tasks (8 tasks = 16 Fargate vCPUs)."
+  validation {
+    condition     = var.max_parallel_jobs >= 1 && var.max_parallel_jobs <= 8
+    error_message = "max_parallel_jobs must be between 1 and 8 to cap Fargate at 16 vCPUs."
+  }
 }
 
 variable "max_job_timeout" {
   type    = number
   default = 3600
+  validation {
+    condition     = var.max_job_timeout >= 1 && var.max_job_timeout <= 3600
+    error_message = "max_job_timeout must be between 1 and 3600 seconds."
+  }
 }
 
 variable "api_rate_limit" {

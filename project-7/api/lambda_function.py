@@ -20,6 +20,7 @@ PROTECTED = {f"refs/heads/{b.strip()}" for b in os.environ.get("PROTECTED_BRANCH
 JOB_TTL = int(os.environ.get("JOB_TTL_SECONDS", "21600"))
 MAX_TIMEOUT = int(os.environ.get("MAX_TIMEOUT", "3600"))
 MAX_BODY = 300_000
+MAX_QUEUE_BODY = 256_000
 CLOCK_SKEW = 300
 SAFE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 SAFE_PATH = re.compile(r"^[A-Za-z0-9._/-]{1,256}$")
@@ -130,6 +131,11 @@ def handler(event, context):
     except (BadRequest, ValueError, TypeError) as e:
         return resp(400, {"error": str(e)})
 
+    job_str = canonical(job)
+    envelope = json.dumps({"job": job_str, "sig": sign(job_str)})
+    if len(envelope.encode()) > MAX_QUEUE_BODY:
+        return resp(413, {"error": "job exceeds queue message size limit"})
+
     try:
         ddb.put_item(TableName=TABLE, ConditionExpression="attribute_not_exists(pk)",
                      Item={"pk": {"S": f"delivery#{delivery}"}, "job_id": {"S": job["job_id"]},
@@ -139,6 +145,5 @@ def handler(event, context):
             return resp(409, {"error": "duplicate delivery_id"})
         raise
 
-    job_str = canonical(job)
-    sqs.send_message(QueueUrl=QUEUE_URL, MessageBody=json.dumps({"job": job_str, "sig": sign(job_str)}))
+    sqs.send_message(QueueUrl=QUEUE_URL, MessageBody=envelope)
     return resp(202, {"job_id": job["job_id"], "tier": job["tier"]})

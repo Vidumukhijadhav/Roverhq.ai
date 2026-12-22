@@ -42,6 +42,15 @@ def main():
     a = ap.parse_args()
     if not a.api_url or not a.secret:
         sys.exit("set CI_API_URL and CI_WEBHOOK_SECRET (or --api-url/--secret)")
+    if a.wait:
+        if not a.bucket:
+            sys.exit("--wait needs --bucket or CI_BUCKET")
+        try:
+            import boto3
+        except ModuleNotFoundError as e:
+            if e.name != "boto3":
+                raise
+            sys.exit("boto3 is missing from this Python; install client/requirements.txt in a virtual environment and run with .venv/bin/python")
 
     def one(_):
         p = {"tenant": a.tenant, "repo": a.repo, "ref": a.ref, "is_fork": a.fork, "script": a.script,
@@ -63,9 +72,6 @@ def main():
         sys.exit(1)
 
     if a.wait:
-        if not a.bucket:
-            sys.exit("--wait needs --bucket or CI_BUCKET")
-        import boto3
         s3 = boto3.client("s3")
         jid = ok[0]["job_id"]
         for _ in range(900):

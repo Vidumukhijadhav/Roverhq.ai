@@ -22,6 +22,10 @@ output "secret_arn" {
   value = aws_secretsmanager_secret.ci.arn
 }
 
+output "worker_ecr_url" {
+  value = aws_ecr_repository.worker.repository_url
+}
+
 output "dashboard_url" {
   value = "https://${var.region}.console.aws.amazon.com/cloudwatch/home?region=${var.region}#dashboards:name=${aws_cloudwatch_dashboard.ci.dashboard_name}"
 }

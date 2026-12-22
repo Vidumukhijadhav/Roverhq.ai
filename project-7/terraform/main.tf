@@ -9,12 +9,6 @@ data "aws_subnets" "default" {
   }
 }
 
-locals {
-  asg_name   = "ci-hosts"
-  metric_ns  = "CI/Runners"
-  account_id = data.aws_caller_identity.current.account_id
-}
-
 # ---------------- secrets (webhook HMAC key + job-signing key) ----------------
 resource "random_password" "job_key" {
   length  = 48
@@ -43,17 +37,17 @@ resource "aws_sqs_queue" "dlq" {
 
 resource "aws_sqs_queue" "jobs" {
   name                       = "ci-jobs"
-  visibility_timeout_seconds = var.max_job_timeout + 300
+  visibility_timeout_seconds = 180
   receive_wait_time_seconds  = 10
   message_retention_seconds  = 86400
   sqs_managed_sse_enabled    = true
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.dlq.arn
-    maxReceiveCount     = 5
+    maxReceiveCount     = 1000
   })
 }
 
-# Only the API may enqueue jobs: nobody can bypass tier assignment and signing.
+# Only the API may submit jobs; the task reaper may requeue signed jobs after task failure.
 resource "aws_sqs_queue_policy" "jobs" {
   queue_url = aws_sqs_queue.jobs.id
   policy = jsonencode({
@@ -64,7 +58,7 @@ resource "aws_sqs_queue_policy" "jobs" {
       Principal = "*"
       Action    = "sqs:SendMessage"
       Resource  = aws_sqs_queue.jobs.arn
-      Condition = { ArnNotEquals = { "aws:PrincipalArn" = aws_iam_role.api.arn } }
+      Condition = { ArnNotEquals = { "aws:PrincipalArn" = [aws_iam_role.api.arn, aws_iam_role.reaper.arn] } }
     }]
   })
 }
@@ -127,6 +121,12 @@ resource "aws_s3_bucket_lifecycle_configuration" "cache" {
     status = "Enabled"
     filter { prefix = "results/" }
     expiration { days = 30 }
+  }
+  rule {
+    id     = "expire-dispatch-payloads"
+    status = "Enabled"
+    filter { prefix = "dispatch/" }
+    expiration { days = 1 }
   }
   rule {
     id     = "abort-mpu"

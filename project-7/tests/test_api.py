@@ -89,6 +89,12 @@ class ApiTest(unittest.TestCase):
         self.call(self.payload(timeout=999999))
         self.assertEqual(self.sent()[1]["timeout"], 3600)
 
+    def test_oversized_sqs_envelope_is_rejected_before_delivery_record(self):
+        response = self.call(self.payload(script='"' * 140_000))
+        self.assertEqual(response["statusCode"], 413)
+        self.api.ddb.put_item.assert_not_called()
+        self.api.sqs.send_message.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
