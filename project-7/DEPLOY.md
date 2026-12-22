@@ -13,7 +13,7 @@ Run the offline tests from the project directory:
 cd /path/to/rover/project-7
 python3 -m unittest discover -s tests -v
 ```
-
+z
 
 ## 1. Create the infrastructure
 
