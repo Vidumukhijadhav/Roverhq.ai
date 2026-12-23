@@ -1,0 +1,174 @@
+<meta charset="utf-8">
+<title>CI runner architecture</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="Architecture diagram and deployment steps for an ephemeral CI runner platform on AWS. Shows webhook ingestion, signed jobs, SQS, a pull-based EC2 Spot host fleet running one gVisor container per job, a namespaced write-once cache that blocks poisoning, the request lifecycle, a designed 100k scale path, and the three-command deploy. Also called a system design or infrastructure diagram.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one wide blueprint figure up top, narrative and commands below in a reading column.
+   Palette: cool paper + ink, amber = trust/signing, green/red = trusted/untrusted namespaces, teal = network boundary. */
+:root {
+  --bg: #f3f5f7; --surface: #ffffff; --ink: #121c26; --muted: #566676; --line: #7a8a99; --line-soft: #c9d2da;
+  --band-ctl: #e6edf6; --band-run: #e3f1ee; --band-data: #eae8f3; --soft: #eef1f4;
+  --amber: #b45309; --green: #1f7a4d; --red: #b42318; --teal: #0f766e; --code-bg: #101820; --code-ink: #e4ecf3;
+  --font-head: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d131a; --surface: #151e28; --ink: #e7edf3; --muted: #93a3b3; --line: #6b7d8e; --line-soft: #2a3846;
+    --band-ctl: #121c29; --band-run: #11211f; --band-data: #191728; --soft: #1b2631;
+    --amber: #f2a33a; --green: #4cc38a; --red: #ff7b72; --teal: #4fd1c5; --code-bg: #0a0f14; --code-ink: #e4ecf3;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0d131a; --surface: #151e28; --ink: #e7edf3; --muted: #93a3b3; --line: #6b7d8e; --line-soft: #2a3846;
+  --band-ctl: #121c29; --band-run: #11211f; --band-data: #191728; --soft: #1b2631;
+  --amber: #f2a33a; --green: #4cc38a; --red: #ff7b72; --teal: #4fd1c5; --code-bg: #0a0f14; --code-ink: #e4ecf3;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.6 var(--font-body);
+  padding-block: 40px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+main { max-width: 1200px; margin: 0 auto; display: grid; gap: 40px; }
+h1, h2 { font-family: var(--font-head); letter-spacing: -0.01em; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.1; font-weight: 700; }
+h2 { font-size: 22px; font-weight: 700; }
+p { margin: 0; }
+.lede { color: var(--muted); font-size: 17px; max-width: 62ch; margin-top: 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.chip { font: 500 12px var(--font-body); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line-soft); background: var(--surface); color: var(--ink); }
+.chip b { font-weight: 600; margin-right: 6px; }
+.chip.built b { color: var(--green); } .chip.design b { color: var(--amber); }
+figure { margin: 0; display: grid; gap: 12px; }
+.scroll { overflow-x: auto; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--surface); padding: 12px; }
+.scroll svg { display: block; width: 100%; min-width: 1000px; height: auto; }
+figcaption { color: var(--muted); font-size: 14px; max-width: 80ch; min-width: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.sw { width: 22px; height: 12px; border-radius: 3px; border: 2px solid var(--line); background: var(--surface); }
+.sw.a { border-color: var(--amber); } .sw.g { border-color: var(--green); } .sw.r { border-color: var(--red); }
+.sw.d { border-style: dashed; border-color: var(--teal); }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; }
+@media (max-width: 860px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+ol.flow { margin: 14px 0 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 12px; }
+ol.flow li { counter-increment: s; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; }
+ol.flow li::before { content: counter(s); font: 600 13px var(--font-mono); color: var(--amber); border: 1px solid var(--line-soft); border-radius: 50%; width: 26px; height: 26px; display: grid; place-items: center; background: var(--surface); }
+.steps { display: grid; gap: 16px; margin-top: 14px; }
+.step h3 { font: 600 14px var(--font-body); margin: 0 0 6px; }
+pre { margin: 0; background: var(--code-bg); color: var(--code-ink); font: 13px/1.6 var(--font-mono); padding: 14px 16px; border-radius: 10px; overflow-x: auto; }
+code { font-family: var(--font-mono); font-size: 0.92em; }
+p code { background: var(--soft); padding: 1px 6px; border-radius: 4px; }
+.note { color: var(--muted); font-size: 14px; margin-top: 12px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; margin-top: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+.tbl { overflow-x: auto; }
+/* diagram classes (styled here because the SVG may not carry <style>) */
+svg text { font-family: var(--font-body); }
+.node { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.node-key { stroke: var(--amber); stroke-width: 2; } .node-ok { stroke: var(--green); stroke-width: 1.8; }
+.node-bad { stroke: var(--red); stroke-width: 1.8; } .node-job { stroke: var(--red); stroke-width: 1.4; }
+.node-soft { fill: var(--soft); } .node-plan { stroke-dasharray: 5 4; }
+.t { fill: var(--ink); font-size: 13px; font-weight: 600; } .t2 { fill: var(--ink); font-size: 13px; font-weight: 600; }
+.s, .lb { fill: var(--muted); font-size: 11px; } .s2 { fill: var(--ink); font-size: 12px; }
+.bl { fill: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
+.band { stroke: var(--line-soft); } .band-ctl { fill: var(--band-ctl); } .band-run { fill: var(--band-run); } .band-data { fill: var(--band-data); }
+.ln { fill: none; stroke: var(--line); stroke-width: 1.5; } .ln-a { stroke: var(--amber); } .ln-d { stroke-dasharray: 5 4; stroke: var(--teal); }
+.mk { fill: var(--line); } .mka { fill: var(--amber); }
+.vpc { fill: none; stroke: var(--teal); stroke-dasharray: 6 4; stroke-width: 1.5; } .vl { fill: var(--teal); font-size: 11px; font-weight: 600; }
+.task { fill: var(--surface); fill-opacity: .55; stroke: var(--line); stroke-width: 1.2; }
+.s3 { fill: var(--surface); fill-opacity: .7; stroke: var(--line); stroke-width: 1.2; }
+.cell { fill: none; stroke: var(--line); stroke-dasharray: 6 4; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+</style>
+
+<main>
+  <header>
+    <h1>CI runner architecture</h1>
+    <p class="lede">A webhook goes in, a warm Spot host starts one sandboxed container for the job in well under two seconds, and the cache is split so untrusted code can never write what trusted builds read.</p>
+    <div class="chips">
+      <span class="chip built"><b>Built</b>Pull-based EC2 Spot fleet, gVisor sandbox per job</span>
+      <span class="chip built"><b>Built</b>Queue-driven scaler for 50x steps</span>
+      <span class="chip built"><b>Built</b>Spot reclaim recovery with fenced leases</span>
+      <span class="chip built"><b>Built</b>Signed jobs and namespaced write-once cache</span>
+      <span class="chip design"><b>Designed</b>Cells for 100k concurrent runners</span>
+    </div>
+  </header>
+
+  <figure>
+    <div class="scroll"><svg viewBox="0 0 1200 745" role="img" aria-label="Architecture: webhooks are verified and signed by the API Lambda and queued. EC2 Spot hosts in an Auto Scaling group pull jobs and run each in a sandboxed container with no credentials. A scaler Lambda sizes the fleet from queue depth. Control and cache-broker Lambdas hand out leases and presigned S3 URLs in namespaces derived from the signed job."><defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker>
+<marker id="arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mka" d="M0 0L10 5L0 10z"/></marker>
+</defs><rect class="band band-ctl" x="20" y="50" width="1160" height="212" rx="10"/><text class="bl" x="40" y="76">CONTROL PLANE  /  decides trust, signs every job, sizes the fleet</text><rect class="band band-run" x="20" y="300" width="1160" height="245" rx="10"/><text class="bl" x="40" y="326">RUN PLANE  /  warm Spot hosts pull jobs; one sandboxed container per job</text><rect class="band band-data" x="20" y="565" width="1160" height="165" rx="10"/><text class="bl" x="40" y="591"></text><text class="bl" x="400" y="584">DATA PLANE  /  what a job can reach</text><g><rect class="node" x="30" y="100" width="120" height="56" rx="6"/><text class="t" x="90.0" y="125.0" text-anchor="middle">Git host</text><text class="s" x="90.0" y="143.0" text-anchor="middle">signed webhook</text></g><g><rect class="node" x="230" y="100" width="110" height="56" rx="6"/><text class="t" x="285.0" y="125.0" text-anchor="middle">API Gateway</text><text class="s" x="285.0" y="143.0" text-anchor="middle">throttled</text></g><g><rect class="node node-key" x="420" y="100" width="170" height="56" rx="6"/><text class="t" x="505.0" y="125.0" text-anchor="middle">API Lambda</text><text class="s" x="505.0" y="143.0" text-anchor="middle">verify · tier · sign job</text></g><g><rect class="node" x="670" y="100" width="110" height="56" rx="6"/><text class="t" x="725.0" y="125.0" text-anchor="middle">SQS queue</text><text class="s" x="725.0" y="143.0" text-anchor="middle">+ dead-letter</text></g><g><rect class="node" x="860" y="100" width="170" height="56" rx="6"/><text class="t" x="945.0" y="125.0" text-anchor="middle">Scaler Lambda</text><text class="s" x="945.0" y="143.0" text-anchor="middle">backlog to host count</text></g><g><rect class="node node-soft" x="1060" y="100" width="110" height="56" rx="6"/><text class="t" x="1115.0" y="125.0" text-anchor="middle">Alarms</text><text class="s" x="1115.0" y="143.0" text-anchor="middle">SNS · budget</text></g><path class="ln" d="M150 128H228" marker-end="url(#arrow)"/><text class="lb" x="189" y="118" text-anchor="middle">HMAC POST</text><path class="ln" d="M340 128H418" marker-end="url(#arrow)"/><text class="lb" x="379" y="118" text-anchor="middle">proxy</text><path class="ln ln-a" d="M590 128H668" marker-end="url(#arrow-a)"/><text class="lb" x="629" y="118" text-anchor="middle">signed job</text><path class="ln" d="M780 128H858" marker-end="url(#arrow)"/><text class="lb" x="819" y="118" text-anchor="middle">depth</text><g><rect class="node" x="420" y="196" width="240" height="50" rx="6"/><text class="t" x="540.0" y="218.0" text-anchor="middle">DynamoDB</text><text class="s" x="540.0" y="236.0" text-anchor="middle">replay guard · job leases</text></g><path class="ln" d="M505 156V194" marker-end="url(#arrow)"/><text class="lb" x="513" y="180" text-anchor="start">dedupe</text><path class="ln" d="M1000 156V333" marker-end="url(#arrow)"/><text class="lb" x="1010" y="212">set desired</text><text class="lb" x="1010" y="227">hosts, every 10 s</text><path class="ln ln-a" d="M725 156V398" marker-end="url(#arrow-a)"/><text class="lb" x="733" y="285" text-anchor="start">pull (long poll)</text><text class="t2" x="40" y="352">What a job cannot do</text><text class="s2" x="40" y="376">read cloud credentials (it has none)</text><text class="s2" x="40" y="398">reach the metadata service or the VPC</text><text class="s2" x="40" y="420">see another job (own container, own gVisor kernel)</text><text class="s2" x="40" y="442">write cache outside its own namespace</text><text class="s2" x="40" y="464">forge its trust tier (the job is HMAC-signed)</text><rect class="vpc" x="560" y="310" width="610" height="225" rx="10"/><text class="vl" x="1160" y="326" text-anchor="end">VPC</text><rect class="task" x="580" y="335" width="570" height="185" rx="8"/><text class="s" x="745" y="352">Auto Scaling group · EC2 Spot hosts · drains jobs before scale-in</text><rect class="task" x="600" y="362" width="530" height="140" rx="8"/><text class="s" x="745" y="380">Host (one of N): Docker + gVisor, metadata blocked from containers</text><g><rect class="node" x="620" y="400" width="200" height="60" rx="6"/><text class="t" x="720.0" y="427.0" text-anchor="middle">Host agent (root)</text><text class="s" x="720.0" y="445.0" text-anchor="middle">pull · claim · run · report</text></g><g><rect class="node node-job" x="900" y="400" width="210" height="60" rx="6"/><text class="t" x="1005.0" y="427.0" text-anchor="middle">Job container</text><text class="s" x="1005.0" y="445.0" text-anchor="middle">gVisor · uid 20000 · no creds</text></g><path class="ln" d="M820 430H898" marker-end="url(#arrow)"/><text class="lb" x="859" y="420" text-anchor="middle">docker run</text><text class="s" x="620" y="484">Spot notice: stop pulling, finish jobs or hand them back</text><g><rect class="node" x="40" y="620" width="190" height="56" rx="6"/><text class="t" x="135.0" y="645.0" text-anchor="middle">Control Lambda</text><text class="s" x="135.0" y="663.0" text-anchor="middle">claim lease · results · finish</text></g><g><rect class="node node-key" x="270" y="620" width="200" height="56" rx="6"/><text class="t" x="370.0" y="645.0" text-anchor="middle">Cache broker Lambda</text><text class="s" x="370.0" y="663.0" text-anchor="middle">verify · namespace · presign</text></g><path class="ln" d="M720 502V555H135V618" marker-end="url(#arrow)"/><path class="ln" d="M370 555V618" marker-end="url(#arrow)"/><text class="lb" x="480" y="549">lambda:Invoke with the signed envelope</text><rect class="s3" x="540" y="590" width="620" height="120" rx="8"/><text class="s" x="555" y="611">S3 bucket · cache writes are write-once and only the broker can sign them</text><g><rect class="node node-ok" x="555" y="630" width="190" height="62" rx="6"/><text class="t" x="650.0" y="658.0" text-anchor="middle">cache/…/trusted/</text><text class="s" x="650.0" y="676.0" text-anchor="middle">main, non-fork builds</text></g><g><rect class="node node-bad" x="760" y="630" width="230" height="62" rx="6"/><text class="t" x="875.0" y="658.0" text-anchor="middle">cache/…/untrusted/&lt;scope&gt;/</text><text class="s" x="875.0" y="676.0" text-anchor="middle">forks and PRs, one scope each</text></g><g><rect class="node" x="1005" y="630" width="140" height="62" rx="6"/><text class="t" x="1075.0" y="658.0" text-anchor="middle">results/</text><text class="s" x="1075.0" y="676.0" text-anchor="middle">logs · exit codes</text></g><path class="ln" d="M470 648H538" marker-end="url(#arrow)"/><text class="lb" x="504" y="640" text-anchor="middle">presign</text><path class="ln ln-d" d="M1075 502V588" marker-end="url(#arrow)"/><text class="lb" x="1085" y="556" text-anchor="start">presigned URL</text></svg></div>
+    <div class="legend">
+      <span><i class="sw a"></i>Signing and trust decision</span>
+      <span><i class="sw g"></i>Trusted cache namespace</span>
+      <span><i class="sw r"></i>Untrusted code and its namespace</span>
+      <span><i class="sw d"></i>Direct data path (presigned URL) and the VPC boundary</span>
+    </div>
+    <figcaption>Figure 1. The control plane signs each job and holds the only signing key. The runner has no cloud credentials. The broker reads the namespace from the signed job, so a job cannot widen its own access.</figcaption>
+  </figure>
+
+  <div class="cols">
+    <section>
+      <h2>Life of a job</h2>
+      <ol class="flow">
+        <li><span>The API Lambda checks the webhook's HMAC, its timestamp and a unique delivery id, so replays are refused.</span></li>
+        <li><span>It decides the trust tier. Only a non-fork build of a protected branch is trusted. It then signs the job and queues it.</span></li>
+        <li><span>The scaler reads the queue depth every 10 seconds and sets the number of hosts, keeping warm slots free.</span></li>
+        <li><span>An agent on a warm host long-polls the queue and claims the job with a short lease through the control Lambda, which verifies the signature.</span></li>
+        <li><span>The broker derives the cache namespace from the signed job and returns a presigned URL. The agent restores the cache on the host.</span></li>
+        <li><span>The agent starts one container: gVisor, uid 20000, no capabilities, read-only root, no credentials, no route to the metadata service.</span></li>
+        <li><span>On success the agent writes the cache once into the job's own namespace, uploads results and deletes the message.</span></li>
+        <li><span>On a Spot notice the host stops pulling, finishes what it can and releases the rest. Another host takes over with attempt + 1. The old lease holder is fenced out.</span></li>
+      </ol>
+    </section>
+    <section>
+      <h2>Deploy in three steps</h2>
+      <div class="steps">
+        <div class="step"><h3>1. Prerequisites (once)</h3>
+          <p class="note" style="margin:0">AWS CLI v2, Terraform 1.10 or newer, Docker running, Python 3, and a Spot vCPU quota that covers <code>MAX_HOSTS</code> hosts (see DEPLOY.md).</p></div>
+        <div class="step"><h3>2. Sign in and set optional values</h3>
+<pre>aws configure                         # or: aws sso login
+export ALARM_EMAIL=you@example.com    # optional: alarms and budget alerts
+export AWS_REGION=us-east-1           # optional
+export PROFILE=test                   # optional: cheap t3.micro test fleet</pre></div>
+        <div class="step"><h3>3. Deploy</h3>
+<pre>./deploy.sh</pre>
+          <p class="note">It runs the unit tests, creates the encrypted Terraform state bucket, applies the infrastructure, builds the runner image under an immutable tag, and runs a live smoke test that includes the cache-poisoning check and a start-latency reading. It prints the API URL and how to read the webhook key.</p></div>
+        <div class="step"><h3>Check and remove</h3>
+<pre>make test        # unit tests + 20 attack checks
+make e2e         # local end-to-end on real Docker
+python scripts/load_test.py   # 50x spike against the live stack
+./scripts/diagnose.sh         # if a deploy stalls
+./destroy.sh     # tear everything down</pre></div>
+      </div>
+    </section>
+  </div>
+
+  <figure>
+    <h2>Scale path to 100k (designed, not built)</h2>
+    <div class="scroll"><svg viewBox="0 0 1200 240" role="img" aria-label="Designed scale path: per-cell queue feeds a scheduler that assigns jobs to warm microVM snapshots on EC2 Spot hosts, so a job starts by snapshot restore."><defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker>
+<marker id="arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mka" d="M0 0L10 5L0 10z"/></marker>
+</defs><rect class="cell" x="520" y="30" width="650" height="190" rx="10"/><text class="bl" x="540" y="56">CELL  /  one full stack: queue, Spot fleet, scaler (this repo, instantiated N times)</text><g><rect class="node" x="30" y="100" width="150" height="56" rx="6"/><text class="t" x="105.0" y="125.0" text-anchor="middle">Queue per cell</text><text class="s" x="105.0" y="143.0" text-anchor="middle">sharded by tenant</text></g><g><rect class="node" x="250" y="100" width="190" height="56" rx="6"/><text class="t" x="345.0" y="125.0" text-anchor="middle">Router</text><text class="s" x="345.0" y="143.0" text-anchor="middle">tenant hash picks the cell</text></g><g><rect class="node node-plan" x="540" y="100" width="170" height="56" rx="6"/><text class="t" x="625.0" y="125.0" text-anchor="middle">Host agent</text><text class="s" x="625.0" y="143.0" text-anchor="middle">unchanged</text></g><g><rect class="node node-plan" x="770" y="100" width="190" height="56" rx="6"/><text class="t" x="865.0" y="125.0" text-anchor="middle">microVM (option)</text><text class="s" x="865.0" y="143.0" text-anchor="middle">Firecracker, nested virt</text></g><g><rect class="node node-ok" x="1010" y="100" width="140" height="56" rx="6"/><text class="t" x="1080.0" y="125.0" text-anchor="middle">Job starts</text><text class="s" x="1080.0" y="143.0" text-anchor="middle">warm slot, &lt; 2 s</text></g><path class="ln" d="M180 128H248" marker-end="url(#arrow)"/><path class="ln" d="M440 128H538" marker-end="url(#arrow)"/><text class="lb" x="489" y="118" text-anchor="middle">to a cell</text><path class="ln" d="M710 128H768" marker-end="url(#arrow)"/><path class="ln" d="M960 128H1008" marker-end="url(#arrow)"/><text class="s2" x="540" y="190">Per cell: its own Spot quota, SQS in-flight limit and Lambda concurrency.</text><text class="s2" x="30" y="200">Cells bound blast radius and keep each one far from account limits.</text></svg></div>
+    <figcaption>Figure 2. One stack tops out at its account limits: Spot vCPU quota, about 120,000 in-flight SQS messages, and Lambda concurrency. 100k runners means several cells behind a tenant-hash router, each cell this same stack. Firecracker microVMs are an optional stronger sandbox. See ARCHITECTURE.md for the sizing model.</figcaption>
+  </figure>
+
+  <section>
+    <h2>Where each requirement stands</h2>
+    <div class="tbl"><table>
+      <thead><tr><th>Requirement</th><th>Status</th><th>How it is met or what is missing</th></tr></thead>
+      <tbody>
+        <tr><td>No cache poisoning across tenants</td><td>Built, attack-tested</td><td>Namespaces from the signed job, write-once objects, broker-only writes, SHA-256 on restore. 20 attack checks plus the same sequence through real containers.</td></tr>
+        <tr><td>Isolated, unprivileged runners</td><td>Built</td><td>gVisor container per job, non-root, no capabilities, read-only root, no credentials, metadata blocked. Sandbox flags verified locally on runc; gVisor itself is verified by the live smoke test.</td></tr>
+        <tr><td>Spot for cost</td><td>Built</td><td>Mixed-instance Spot fleet (one On-Demand base host). A reclaim is recovered end to end in the local test.</td></tr>
+        <tr><td>50x spikes</td><td>Built, measure live</td><td>The scaler scales out in one step. <code>scripts/load_test.py</code> produces the numbers. Limited by your Spot quota.</td></tr>
+        <tr><td>Start in under 2 seconds</td><td>Built, measure live</td><td>About 0.37 s p95 on a warm host in the local test. On AWS it holds while warm slots exist; the alarm fires when p99 exceeds 2 s.</td></tr>
+        <tr><td>100k concurrent runners</td><td>Designed</td><td>Needs cells, quota increases and Lambda concurrency headroom. The model in <code>demo/spike_sim.py</code> sizes it.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+</main>
