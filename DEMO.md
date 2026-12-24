@@ -1,7 +1,5 @@
 # Demo script and test plan
 
-Slides first: open `docs/architecture.html`. Then run the demos below. Section A needs no AWS account.
-
 ## A. Offline (no AWS, about 3 minutes; needs Docker running for A2)
 
 ```bash
@@ -12,7 +10,7 @@ python3 demo/spike_sim.py       # sizing model: 2k -> 100k runners, latency vs h
 
 `local_e2e.py` shows, in about a minute:
 
-1. **Start latency** on a warm host: p50 about 140 ms, p95 about 370 ms from submit to running (measured on a laptop with in-memory AWS).
+1. **Start latency** on a warm host: p50 about 140 ms, p95 about 160 to 370 ms from submit to running (varies by run; measured on a laptop with in-memory AWS).
 2. **A burst** of 24 jobs onto 6 slots drains with no loss and no duplicates.
 3. **The sandbox from inside a job**: non-root, read-only root, zero capabilities, `no_new_privs`, no AWS credentials, no Docker socket.
 4. **Cache poisoning through real containers**: a fork job writes an evil cache; the trusted build still restores the good one.
