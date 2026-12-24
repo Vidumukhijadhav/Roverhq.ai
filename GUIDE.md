@@ -1,7 +1,5 @@
 # Guide: deploy it and test it
 
-Follow this top to bottom. Deeper references: `DEPLOY.md` (settings), `DEMO.md` (presenting), `ARCHITECTURE.md` (design).
-
 ## 0. What you need
 
 - An AWS account and an admin-level IAM user or SSO role.
