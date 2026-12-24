@@ -1,6 +1,5 @@
 # Deploy guide
 
-
 ## Prerequisites (once)
 
 - AWS CLI v2 signed in to the target account, Terraform >= 1.10, Docker (running), Python 3.
