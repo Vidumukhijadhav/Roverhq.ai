@@ -18,37 +18,7 @@ A CI runner runs one build and disappears. The brief asks for 100,000 of them at
 
 ## 2. Architecture
 
-```mermaid
-flowchart LR
-    U["Git host<br/>(webhook)"] -->|"signed request"| API
-
-    subgraph CP["TRUSTED: control layer (holds all secrets)"]
-        API["API<br/>checks signature,<br/>decides trusted / untrusted,<br/>signs the job"]
-        CTRL["Control<br/>gives each job to<br/>exactly one machine"]
-        BRK["Cache broker<br/>issues cache links"]
-        SCL["Scaler<br/>sizes the fleet"]
-    end
-
-    Q[("Job queue")]
-    DB[("Job state<br/>DynamoDB")]
-    S3[("Storage S3<br/>cache + results")]
-
-    subgraph FLEET["Fleet of Spot machines (grows and shrinks)"]
-        AG["Host agent"]
-        JOB["Job container<br/>gVisor, non-root,<br/>no credentials"]
-        AG -->|"start one per job"| JOB
-    end
-
-    API -->|"signed job"| Q
-    Q -->|"machine pulls<br/>when it has a free slot"| AG
-    AG <-->|"claim / heartbeat / finish"| CTRL
-    CTRL --> DB
-    AG <-->|"ask for cache link"| BRK
-    BRK -.->|"time-limited, signed link"| S3
-    AG <-->|"upload / download<br/>using that link only"| S3
-    SCL -->|"reads queue depth,<br/>sets machine count"| FLEET
-    Q -.-> SCL
-```
+![Architecture diagram](Architecture-Diagram.png)
 
 **Three trust levels.** The control layer is trusted. The machine is partly trusted: it has no secrets and can only do a few things. The job container is assumed hostile. Each level trusts the one inside it less.
 
