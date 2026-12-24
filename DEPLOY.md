@@ -1,6 +1,5 @@
 # Deploy guide
 
-Diagram: `docs/architecture.html` (open in a browser). Text version: `docs/architecture.md`.
 
 ## Prerequisites (once)
 
@@ -37,7 +36,7 @@ Optional environment variables (default profile; the test profile is below):
 | `AWS_REGION` | us-east-1 | Region to deploy to |
 | `ALARM_EMAIL` | none | Alarm and budget emails (confirm the SNS subscription) |
 | `HOST_INSTANCE_TYPES` | any size matching 4-16 vCPU, 8+ GiB | Comma list; fixes the instance types instead |
-| `SLOTS_PER_HOST` | 8 | Concurrent jobs per host |
+| `SLOTS_PER_HOST` | 8 | Slots per host that the **scaler assumes** when it converts demand into a host count. It does not limit a host: each agent computes its real slots from its own CPU and memory. Keep it close to the real value for your instance types, or the fleet is over- or under-sized (the test profile sets 1) |
 | `JOB_MEMORY_MB` | 1024 | Memory limit per job container |
 | `HOST_DISK_GB` | 100 | Root volume size |
 | `MIN_HOSTS` / `MAX_HOSTS` | 1 / 10 | Fleet bounds |
